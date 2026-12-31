@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireApiSession } from "@/lib/auth";
 import { RoadmapRepository } from "@/lib/db";
 import { TEMPLATE_INITIATIVES } from "@/lib/db/seed-data";
 import { Tenant } from "@/lib/types";
@@ -18,7 +19,9 @@ const RESERVED_SLUGS = new Set([
   "assets",
 ]);
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = await requireApiSession(req);
+  if (auth.response) return auth.response;
   try {
     const tenants = await RoadmapRepository.listTenants();
     return NextResponse.json(tenants);
@@ -28,6 +31,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireApiSession(req);
+  if (auth.response) return auth.response;
   try {
     const body = await req.json();
     let { name, subdomain, tagline, brand_color, github_repo, visibility, template } = body;
@@ -64,6 +69,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const normalizedRepo = (github_repo || "")
+      .trim()
+      .replace(/^https?:\/\/(www\.)?github\.com\//i, "")
+      .replace(/\.git$/i, "")
+      .replace(/^\/+|\/+$/g, "");
+
     // Create tenant in Neon PostgreSQL
     const newTenant: Tenant = {
       id: slug,
@@ -72,7 +83,7 @@ export async function POST(req: NextRequest) {
       tagline: tagline?.trim() || "Live Continuous Product Discovery & Autonomous SDLC Hub",
       logo_url: body.logo_url || "",
       brand_color: brand_color || "#2563EB",
-      github_repo: github_repo?.trim() || "",
+      github_repo: normalizedRepo,
       visibility: visibility === "private" ? "private" : "public",
     };
 

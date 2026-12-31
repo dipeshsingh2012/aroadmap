@@ -11,6 +11,7 @@ export const tenantsTable = aroadmapSchema.table("tenants", {
   logo_url: text("logo_url"),
   brand_color: varchar("brand_color", { length: 32 }).default("#2563EB"),
   github_repo: varchar("github_repo", { length: 255 }),
+  github_token_encrypted: text("github_token_encrypted"),
   visibility: varchar("visibility", { length: 32 }).default("public"),
   created_at: timestamp("created_at", { withTimezone: true }).defaultNow(),
   updated_at: timestamp("updated_at", { withTimezone: true }).defaultNow(),

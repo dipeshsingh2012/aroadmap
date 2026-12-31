@@ -11,6 +11,8 @@ import {
   Sparkles,
   ExternalLink,
   BookOpen,
+  LogOut,
+  GitBranch,
 } from "lucide-react";
 import { StrategicTheme, STRATEGIC_THEMES, Tenant } from "@/lib/types";
 
@@ -27,8 +29,11 @@ interface HeaderProps {
   personaFilter: string;
   setPersonaFilter: (p: string) => void;
   onOpenOpportunityModal: () => void;
+  onOpenGitHubSettings?: () => void;
   onResetDefaults: () => void;
   totalInitiatives: number;
+  userEmail?: string | null;
+  onSignOut?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -42,8 +47,11 @@ export const Header: React.FC<HeaderProps> = ({
   personaFilter,
   setPersonaFilter,
   onOpenOpportunityModal,
+  onOpenGitHubSettings,
   onResetDefaults,
   totalInitiatives,
+  userEmail,
+  onSignOut,
 }) => {
   return (
     <header className="border-b border-slate-200 bg-white/95 backdrop-blur sticky top-0 z-30">
@@ -129,6 +137,35 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <Plus size={14} /> Frame Opportunity
           </button>
+
+          {onOpenGitHubSettings && (
+            <button
+              type="button"
+              onClick={onOpenGitHubSettings}
+              title={tenant.github_connected ? "GitHub connected" : "Connect GitHub repository"}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors"
+            >
+              <GitBranch size={13} />
+              <span className="hidden sm:inline">GitHub</span>
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  tenant.github_connected ? "bg-emerald-500" : "bg-amber-400"
+                }`}
+              />
+            </button>
+          )}
+
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              title={userEmail ? `Signed in as ${userEmail}` : "Sign out"}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 text-xs font-medium transition-colors"
+            >
+              <LogOut size={13} />
+              <span className="hidden sm:inline">Sign out</span>
+            </button>
+          )}
         </div>
       </div>
 

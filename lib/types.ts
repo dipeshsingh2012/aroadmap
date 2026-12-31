@@ -84,6 +84,7 @@ export interface Tenant {
   logo_url?: string;
   brand_color?: string;   // '#2563EB'
   github_repo?: string;   // 'dipeshsingh2012/rfpengine'
+  github_connected?: boolean;
   visibility?: "public" | "private" | "password";
   created_at?: string;
   stages?: RoadmapStage[];

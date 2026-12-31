@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireApiSession } from "@/lib/auth";
 import { RoadmapRepository } from "@/lib/db";
 
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ tenant: string }> }
 ) {
+  const auth = await requireApiSession(req);
+  if (auth.response) return auth.response;
   const { tenant } = await params;
   const data = await RoadmapRepository.getTenant(tenant);
   if (!data) {

@@ -1,25 +1,29 @@
+import dns from "node:dns";
+import net from "node:net";
 import { Pool } from "pg";
 import { RoadmapInitiative, Tenant, computeRICEScore } from "../types";
 
-const DATABASE_URL = process.env.DATABASE_URL;
+dns.setDefaultResultOrder("ipv4first");
+net.setDefaultAutoSelectFamily(false);
 
-let pool: Pool | null = null;
+const globalForPg = globalThis as unknown as { __aroadmapPgPool?: Pool };
 
 function getPool(): Pool {
-  if (!pool) {
-    if (!DATABASE_URL) {
+  if (!globalForPg.__aroadmapPgPool) {
+    const databaseUrl = process.env.DATABASE_URL;
+    if (!databaseUrl) {
       throw new Error(
         "DATABASE_URL environment variable is not configured. Please set DATABASE_URL in your environment or Vercel project settings."
       );
     }
-    pool = new Pool({
-      connectionString: DATABASE_URL,
+    globalForPg.__aroadmapPgPool = new Pool({
+      connectionString: databaseUrl,
       max: 10,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 5000,
+      connectionTimeoutMillis: 20000,
     });
   }
-  return pool;
+  return globalForPg.__aroadmapPgPool;
 }
 
 export class RoadmapRepository {
@@ -41,6 +45,7 @@ export class RoadmapRepository {
           logo_url: row.logo_url || "",
           brand_color: row.brand_color || "#2563EB",
           github_repo: row.github_repo || "",
+          github_connected: Boolean(row.github_token_encrypted),
           visibility: row.visibility || "public",
           created_at: row.created_at,
         };
@@ -49,6 +54,59 @@ export class RoadmapRepository {
       console.error("PostgreSQL getTenant error:", err);
     }
     return null;
+  }
+
+  static async getTenantEncryptedGitHubToken(tenantId: string): Promise<string | null> {
+    const slug = tenantId.toLowerCase().trim();
+    const p = getPool();
+    try {
+      const res = await p.query(
+        "SELECT github_token_encrypted FROM aroadmap.tenants WHERE id = $1 OR subdomain = $1 LIMIT 1",
+        [slug]
+      );
+      return res.rows[0]?.github_token_encrypted || null;
+    } catch (err) {
+      console.error("PostgreSQL getTenantEncryptedGitHubToken error:", err);
+      return null;
+    }
+  }
+
+  static async updateTenantGitHub(
+    tenantId: string,
+    updates: { github_repo?: string; github_token_encrypted?: string | null }
+  ): Promise<Tenant | null> {
+    const slug = tenantId.toLowerCase().trim();
+    const p = getPool();
+    const setClauses: string[] = ["updated_at = NOW()"];
+    const params: unknown[] = [slug];
+
+    if (updates.github_repo !== undefined) {
+      params.push(updates.github_repo);
+      setClauses.push(`github_repo = $${params.length}`);
+    }
+    if (updates.github_token_encrypted !== undefined) {
+      params.push(updates.github_token_encrypted);
+      setClauses.push(`github_token_encrypted = $${params.length}`);
+    }
+
+    const res = await p.query(
+      `UPDATE aroadmap.tenants SET ${setClauses.join(", ")} WHERE id = $1 OR subdomain = $1 RETURNING *`,
+      params
+    );
+    if (res.rows.length === 0) return null;
+    const row = res.rows[0];
+    return {
+      id: row.id,
+      name: row.name,
+      subdomain: row.subdomain,
+      tagline: row.tagline || "",
+      logo_url: row.logo_url || "",
+      brand_color: row.brand_color || "#2563EB",
+      github_repo: row.github_repo || "",
+      github_connected: Boolean(row.github_token_encrypted),
+      visibility: row.visibility || "public",
+      created_at: row.created_at,
+    };
   }
 
   static async listTenants(): Promise<Tenant[]> {
@@ -63,6 +121,7 @@ export class RoadmapRepository {
         logo_url: row.logo_url || "",
         brand_color: row.brand_color || "#2563EB",
         github_repo: row.github_repo || "",
+        github_connected: Boolean(row.github_token_encrypted),
         visibility: row.visibility || "public",
         created_at: row.created_at,
       }));

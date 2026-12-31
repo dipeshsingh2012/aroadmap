@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireApiSession } from "@/lib/auth";
 import { RoadmapRepository } from "@/lib/db";
 
 const RESERVED_SLUGS = new Set([
@@ -17,6 +18,8 @@ const RESERVED_SLUGS = new Set([
 ]);
 
 export async function GET(req: NextRequest) {
+  const auth = await requireApiSession(req);
+  if (auth.response) return auth.response;
   const { searchParams } = new URL(req.url);
   const slug = (searchParams.get("slug") || "").toLowerCase().trim();
 

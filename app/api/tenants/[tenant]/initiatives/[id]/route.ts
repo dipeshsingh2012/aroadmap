@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { requireApiSession } from "@/lib/auth";
 import { RoadmapRepository } from "@/lib/db";
 import { MCPServerHandler } from "@/lib/mcp-server";
-import { hasOperatorSession, isOperatorAuthConfigured } from "@/lib/operator-auth";
 
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ tenant: string; id: string }> }
 ) {
+  const auth = await requireApiSession(req);
+  if (auth.response) return auth.response;
+
   const { tenant, id } = await params;
   const item = await RoadmapRepository.getInitiative(tenant, id);
   if (!item) {
@@ -20,17 +23,13 @@ export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ tenant: string; id: string }> }
 ) {
+  const auth = await requireApiSession(req);
+  if (auth.response) return auth.response;
+
   const { tenant, id } = await params;
   try {
     const body = await req.json();
     if (body?.stage === "ready_for_dev") {
-      if (!isOperatorAuthConfigured(tenant)) {
-        return NextResponse.json({ error: "Operator sign-in is not configured for this tenant." }, { status: 503 });
-      }
-      if (!hasOperatorSession(req, tenant)) {
-        return NextResponse.json({ error: "Operator sign-in is required to start Agentic Fleet." }, { status: 401 });
-      }
-
       const existing = await RoadmapRepository.getInitiative(tenant, id);
       if (!existing) {
         return NextResponse.json({ error: "Initiative not found" }, { status: 404 });
@@ -73,13 +72,6 @@ export async function PATCH(
     }
 
     if (body?.stage === "development") {
-      if (!isOperatorAuthConfigured(tenant)) {
-        return NextResponse.json({ error: "Operator sign-in is not configured for this tenant." }, { status: 503 });
-      }
-      if (!hasOperatorSession(req, tenant)) {
-        return NextResponse.json({ error: "Operator sign-in is required to start Agentic Fleet." }, { status: 401 });
-      }
-
       const transition = await MCPServerHandler.handleRequest({
         jsonrpc: "2.0",
         id: randomUUID(),
@@ -122,6 +114,9 @@ export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ tenant: string; id: string }> }
 ) {
+  const auth = await requireApiSession(req);
+  if (auth.response) return auth.response;
+
   const { tenant, id } = await params;
   try {
     const success = await RoadmapRepository.deleteInitiative(tenant, id);

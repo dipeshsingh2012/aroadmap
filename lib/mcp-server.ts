@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { decryptSecret, normalizeGitHubRepo } from "./crypto";
 import { RoadmapRepository } from "./db";
 import { computeRICEScore, RoadmapInitiative, RoadmapStage } from "./types";
 import { tenantEnvironmentKey } from "./tenant-env";
@@ -639,12 +640,14 @@ export class MCPServerHandler {
             throw new Error("Only approved / ready for dev initiatives may be dispatched to Agentic Fleet.");
           }
 
-          const endpoint = process.env[tenantEnvironmentKey("AROADMAP_MCP_URL", tenantId)];
-          const token = process.env[tenantEnvironmentKey("AROADMAP_TRIGGER_TOKEN", tenantId)];
-          if (!endpoint || !token) {
-            throw new Error(`Fleet MCP integration is not configured for tenant '${tenantId}'.`);
+          const tenant = await RoadmapRepository.getTenant(tenantId);
+          const targetRepo = normalizeGitHubRepo(tenant?.github_repo || "");
+          if (!targetRepo || !/^[^/]+\/[^/]+$/.test(targetRepo)) {
+            throw new Error(`GitHub repository is not configured in 'owner/repo' format for tenant '${tenantId}'.`);
           }
+
           const requestId = args.request_id || randomUUID();
+          const eventType = args.event_type || "mcp_start_dev";
           const task = [
             initiative.summary && `Summary: ${initiative.summary}`,
             initiative.problem_statement && `Problem: ${initiative.problem_statement}`,
@@ -656,66 +659,152 @@ export class MCPServerHandler {
           ]
             .filter(Boolean)
             .join("\n\n") || initiative.title;
-          const tenant = await RoadmapRepository.getTenant(tenantId);
-          const targetRepo = tenant?.github_repo;
-          if (!targetRepo) {
-            throw new Error(`GitHub repository is not configured for tenant '${tenantId}'.`);
+
+          const tenantEndpoint = process.env[tenantEnvironmentKey("AROADMAP_MCP_URL", tenantId)]?.trim();
+          const tenantToken = process.env[tenantEnvironmentKey("AROADMAP_TRIGGER_TOKEN", tenantId)]?.trim();
+          const centralFleetRepo = normalizeGitHubRepo(process.env.AROADMAP_FLEET_REPO || "");
+          const platformGitHubToken = (process.env.AROADMAP_GITHUB_TOKEN || process.env.GITHUB_TOKEN || "").trim();
+
+          let githubToken = "";
+          let tokenSource: "tenant_saved" | "platform_env" = "platform_env";
+          const encryptedTenantToken = await RoadmapRepository.getTenantEncryptedGitHubToken(tenantId);
+
+          if (centralFleetRepo) {
+            // Centralized runner mode: dispatch to AROADMAP_FLEET_REPO using platform token (or tenant token fallback)
+            if (platformGitHubToken) {
+              githubToken = platformGitHubToken;
+              tokenSource = "platform_env";
+            } else if (encryptedTenantToken) {
+              githubToken = decryptSecret(encryptedTenantToken).trim();
+              tokenSource = "tenant_saved";
+            }
+          } else if (encryptedTenantToken) {
+            githubToken = decryptSecret(encryptedTenantToken).trim();
+            tokenSource = "tenant_saved";
+          } else {
+            githubToken = platformGitHubToken;
           }
-          const fleetResponse = await fetch(endpoint, {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: requestId,
-              method: "tools/call",
-              params: {
-                name: "trigger_agentic_fleet",
-                arguments: {
+
+          // Optional per-tenant Fleet MCP bridge override; otherwise dispatch directly to GitHub Actions
+          if (tenantEndpoint && tenantToken) {
+            const fleetResponse = await fetch(tenantEndpoint, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${tenantToken}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: requestId,
+                method: "tools/call",
+                params: {
+                  name: "trigger_agentic_fleet",
+                  arguments: {
+                    request_id: requestId,
+                    tenant_id: tenantId,
+                    initiative_id: initiative.id,
+                    event_type: eventType,
+                    title: initiative.title,
+                    task,
+                    acceptance_criteria: initiative.acceptance_criteria,
+                    github_repository: targetRepo,
+                    source: "aroadmap",
+                  },
+                },
+              }),
+              signal: AbortSignal.timeout(20_000),
+            });
+            if (!fleetResponse.ok) {
+              throw new Error(`Fleet MCP returned HTTP ${fleetResponse.status}.`);
+            }
+            const fleetResult = await fleetResponse.json();
+            if (fleetResult.error || fleetResult.result?.isError) {
+              throw new Error(fleetResult.error?.message || fleetResult.result?.error || "Fleet MCP rejected the request.");
+            }
+            const dispatch = fleetResult.result || {};
+            const acceptedStatuses = ["dispatching", "queued", "running", "succeeded", "failed", "cancelled"];
+            if (!acceptedStatuses.includes(dispatch.status)) {
+              throw new Error("Fleet MCP did not confirm that the request was queued.");
+            }
+
+            await RoadmapRepository.reportFleetStatus({
+              tenant_id: tenantId,
+              initiative_id: initiative.id,
+              request_id: requestId,
+              status: dispatch.status === "dispatching" ? "accepted" : dispatch.status,
+              github_repository: targetRepo,
+            });
+            rawResult = {
+              status: dispatch.status,
+              request_id: requestId,
+              initiative_id: initiative.id,
+              fleet_status: dispatch.status,
+              github_repository: targetRepo,
+              dispatch_mode: "fleet_mcp_bridge",
+              message: `Agentic Fleet request is ${dispatch.status}.`,
+            };
+          } else if (githubToken) {
+            const dispatchRepo =
+              centralFleetRepo && /^[^/]+\/[^/]+$/.test(centralFleetRepo) ? centralFleetRepo : targetRepo;
+            const [owner, repo] = dispatchRepo.split("/");
+            const dispatchUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/dispatches`;
+            const ghResponse = await fetch(dispatchUrl, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${githubToken}`,
+                Accept: "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "aroadmap.dev",
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                event_type: eventType,
+                client_payload: {
                   request_id: requestId,
                   tenant_id: tenantId,
                   initiative_id: initiative.id,
-                  event_type: args.event_type || "mcp_start_dev",
                   title: initiative.title,
                   task,
                   acceptance_criteria: initiative.acceptance_criteria,
                   github_repository: targetRepo,
                   source: "aroadmap",
                 },
-              },
-            }),
-            signal: AbortSignal.timeout(20_000),
-          });
-          if (!fleetResponse.ok) {
-            throw new Error(`Fleet MCP returned HTTP ${fleetResponse.status}.`);
-          }
-          const fleetResult = await fleetResponse.json();
-          if (fleetResult.error || fleetResult.result?.isError) {
-            throw new Error(fleetResult.error?.message || fleetResult.result?.error || "Fleet MCP rejected the request.");
-          }
-          const dispatch = fleetResult.result || {};
-          const acceptedStatuses = ["dispatching", "queued", "running", "succeeded", "failed", "cancelled"];
-          if (!acceptedStatuses.includes(dispatch.status)) {
-            throw new Error("Fleet MCP did not confirm that the request was queued.");
-          }
+              }),
+              signal: AbortSignal.timeout(20_000),
+            });
 
-          await RoadmapRepository.reportFleetStatus({
-            tenant_id: tenantId,
-            initiative_id: initiative.id,
-            request_id: requestId,
-            status: dispatch.status === "dispatching" ? "accepted" : dispatch.status,
-            github_repository: targetRepo,
-          });
-          rawResult = {
-            status: dispatch.status,
-            request_id: requestId,
-            initiative_id: initiative.id,
-            fleet_status: dispatch.status,
-            github_repository: targetRepo,
-            message: `Agentic Fleet request is ${dispatch.status}.`,
-          };
+            if (!ghResponse.ok) {
+              const errText = await ghResponse.text().catch(() => "");
+              throw new Error(
+                `GitHub repository_dispatch failed for '${dispatchRepo}' (HTTP ${ghResponse.status}${errText ? `: ${errText.slice(0, 200)}` : ""}).`
+              );
+            }
+
+            await RoadmapRepository.reportFleetStatus({
+              tenant_id: tenantId,
+              initiative_id: initiative.id,
+              request_id: requestId,
+              status: "queued",
+              github_repository: targetRepo,
+            });
+            rawResult = {
+              status: "queued",
+              request_id: requestId,
+              initiative_id: initiative.id,
+              fleet_status: "queued",
+              github_repository: targetRepo,
+              dispatch_repository: dispatchRepo,
+              dispatch_mode: centralFleetRepo ? "central_fleet_dispatch" : "github_repository_dispatch",
+              token_source: tokenSource,
+              message: centralFleetRepo
+                ? `Dispatched '${initiative.title}' to central Fleet (${dispatchRepo}) for target repo ${targetRepo}.`
+                : `Dispatched '${initiative.title}' directly to GitHub Actions (${targetRepo}).`,
+            };
+          } else {
+            throw new Error(
+              `GitHub is not connected for tenant '${tenantId}'. Open GitHub Settings in aroadmap to connect a repository token (or set AROADMAP_GITHUB_TOKEN).`
+            );
+          }
         } else if (name === "report_fleet_status") {
           if (!args.tenant_id || !args.initiative_id || !args.request_id || !args.status) {
             throw new Error("tenant_id, initiative_id, request_id, and status are required.");

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireApiSession } from "@/lib/auth";
 import { computeRICEScore, PriorityLevel, StrategicTheme, STRATEGIC_THEMES } from "@/lib/types";
 
 interface SuggestionRequest {
@@ -12,6 +13,9 @@ interface SuggestionRequest {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireApiSession(req);
+  if (auth.response) return auth.response;
+
   const startTime = Date.now();
 
   try {

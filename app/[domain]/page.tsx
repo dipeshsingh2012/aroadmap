@@ -7,6 +7,7 @@ import { RICEMatrix } from "@/components/RICEMatrix";
 import { ThemesView } from "@/components/ThemesView";
 import { PRDDrawer } from "@/components/PRDDrawer";
 import { OpportunityModal } from "@/components/OpportunityModal";
+import { GitHubSettingsModal } from "@/components/GitHubSettingsModal";
 import { RoadmapInitiative, RoadmapStage, Tenant } from "@/lib/types";
 import { Plus, Sparkles, Rocket } from "lucide-react";
 import Link from "next/link";
@@ -37,18 +38,9 @@ export default function TenantDomainPage({
   const [personaFilter, setPersonaFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [isOpportunityModalOpen, setIsOpportunityModalOpen] = useState(false);
+  const [isGitHubSettingsOpen, setIsGitHubSettingsOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [operatorAuthenticated, setOperatorAuthenticated] = useState(false);
-  const [showOperatorSignIn, setShowOperatorSignIn] = useState(false);
-  const [operatorPassword, setOperatorPassword] = useState("");
-  const [operatorSignInError, setOperatorSignInError] = useState("");
-  const [operatorSessionReady, setOperatorSessionReady] = useState(false);
-  const [pendingDevelopmentMove, setPendingDevelopmentMove] = useState<{
-    id: string;
-    stage: RoadmapStage;
-    forceDispatch: boolean;
-    resolve?: (started: boolean) => void;
-  } | null>(null);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -88,44 +80,25 @@ export default function TenantDomainPage({
   }, [tenantId]);
 
   useEffect(() => {
-    setOperatorSessionReady(false);
-    setOperatorAuthenticated(false);
-    fetch(`/api/tenants/${tenantId}/operator-session`)
+    fetch("/api/auth/session")
       .then(async (response) => {
-        if (!response.ok) throw new Error("Could not check operator session.");
+        if (!response.ok) return;
         const data = await response.json();
-        setOperatorAuthenticated(data.authenticated === true);
+        setUserEmail(data?.user?.email || null);
       })
-      .catch((err) => {
-        console.error("Failed to check operator session:", err);
-        setOperatorAuthenticated(false);
-      })
-      .finally(() => setOperatorSessionReady(true));
-  }, [tenantId]);
+      .catch(() => {
+        setUserEmail(null);
+      });
+  }, []);
 
   // Stage transition handler (Optimistic + DB sync)
   const handleMoveStage = async (
     id: string,
     stage: RoadmapStage,
-    operatorAuthorized = false,
     forceDispatch = false
   ): Promise<boolean> => {
     const targetItem = initiatives.find((i) => i.id === id);
     if (!targetItem || (targetItem.stage === stage && !forceDispatch)) return false;
-    if (
-      (stage === "development" || stage === "ready_for_dev") &&
-      !operatorSessionReady
-    ) {
-      showToast("Checking operator session. Please try again.");
-      return false;
-    }
-    if ((stage === "development" || stage === "ready_for_dev") && !operatorAuthenticated && !operatorAuthorized) {
-      setOperatorSignInError("");
-      setShowOperatorSignIn(true);
-      return new Promise<boolean>((resolve) => {
-        setPendingDevelopmentMove({ id, stage, forceDispatch, resolve });
-      });
-    }
 
     const quarter = stage === "shipped" ? "Shipped" : targetItem.quarter === "Shipped" ? "In Backlog" : targetItem.quarter;
 
@@ -165,41 +138,13 @@ export default function TenantDomainPage({
     }
   };
 
-  const handleOperatorSignIn = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setOperatorSignInError("");
-    try {
-      const response = await fetch(`/api/tenants/${tenantId}/operator-session`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: operatorPassword }),
-      });
-      const result = await response.json();
-      if (!response.ok) {
-        throw new Error(result.error || "Operator sign-in failed.");
-      }
-      setOperatorAuthenticated(true);
-      setShowOperatorSignIn(false);
-      setOperatorPassword("");
-      const pending = pendingDevelopmentMove;
-      setPendingDevelopmentMove(null);
-      if (pending) {
-        const moved = await handleMoveStage(pending.id, pending.stage, true, pending.forceDispatch);
-        pending.resolve?.(moved);
-      }
-    } catch (err) {
-      setOperatorSignInError(err instanceof Error ? err.message : "Operator sign-in failed.");
-    }
-  };
-
-  const handleOperatorSignOut = async () => {
-    const response = await fetch(`/api/tenants/${tenantId}/operator-session`, { method: "DELETE" });
+  const handleSignOut = async () => {
+    const response = await fetch("/api/auth/logout", { method: "POST" });
     if (!response.ok) {
-      showToast("Could not sign out the operator session.");
+      showToast("Could not sign out.");
       return;
     }
-    setOperatorAuthenticated(false);
-    showToast("Operator signed out.");
+    window.location.href = "/login";
   };
 
   // Upvote Handler (Optimistic + DB sync)
@@ -341,14 +286,6 @@ export default function TenantDomainPage({
         </div>
       )}
 
-      {operatorAuthenticated && (
-        <div className="flex justify-end px-4 py-2 bg-slate-900 text-white text-xs">
-          <button type="button" onClick={handleOperatorSignOut} className="font-semibold hover:underline">
-            Sign out operator
-          </button>
-        </div>
-      )}
-
       {/* Header & Controls */}
       <Header
         tenant={tenant}
@@ -361,8 +298,11 @@ export default function TenantDomainPage({
         personaFilter={personaFilter}
         setPersonaFilter={setPersonaFilter}
         onOpenOpportunityModal={() => setIsOpportunityModalOpen(true)}
+        onOpenGitHubSettings={() => setIsGitHubSettingsOpen(true)}
         onResetDefaults={handleResetDefaults}
         totalInitiatives={initiatives.length}
+        userEmail={userEmail}
+        onSignOut={handleSignOut}
       />
 
       {/* Main Content Area */}
@@ -451,49 +391,6 @@ export default function TenantDomainPage({
         )}
       </main>
 
-      {/* Living PRD Slide-over Drawer */}
-      {showOperatorSignIn && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4">
-          <form onSubmit={handleOperatorSignIn} className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-6 shadow-2xl">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">Operator sign-in required</h2>
-              <p className="mt-1 text-xs text-slate-600">
-                Sign in to move an initiative to Ready for dev and trigger Agentic Fleet.
-              </p>
-            </div>
-            <label className="block text-xs font-semibold text-slate-700">
-              Operator password
-              <input
-                type="password"
-                required
-                autoComplete="current-password"
-                value={operatorPassword}
-                onChange={(event) => setOperatorPassword(event.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            </label>
-            {operatorSignInError && <p role="alert" className="text-xs text-red-700">{operatorSignInError}</p>}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowOperatorSignIn(false);
-                  pendingDevelopmentMove?.resolve?.(false);
-                  setPendingDevelopmentMove(null);
-                  setOperatorPassword("");
-                }}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700"
-              >
-                Cancel
-              </button>
-              <button type="submit" className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white">
-                Sign in and start
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
       {selectedInitiative && (
         <PRDDrawer
           initiative={selectedInitiative}
@@ -501,7 +398,7 @@ export default function TenantDomainPage({
           isUpvoted={upvotedIds.has(selectedInitiative.id)}
           onUpvote={handleUpvote}
           onApproveAndStartDev={async (id) => {
-            const started = await handleMoveStage(id, "ready_for_dev", false, true);
+            const started = await handleMoveStage(id, "ready_for_dev", true);
             if (!started) {
               throw new Error("Could not start Agentic Fleet.");
             }
@@ -516,6 +413,17 @@ export default function TenantDomainPage({
         isOpen={isOpportunityModalOpen}
         onClose={() => setIsOpportunityModalOpen(false)}
         onSubmit={handleCreateOpportunity}
+      />
+
+      {/* Tenant GitHub Integration Settings Modal */}
+      <GitHubSettingsModal
+        isOpen={isGitHubSettingsOpen}
+        tenant={tenant}
+        onClose={() => setIsGitHubSettingsOpen(false)}
+        onUpdated={(updated) => {
+          setTenant(updated);
+          showToast(updated.github_connected ? "GitHub connected for this workspace." : "GitHub settings updated.");
+        }}
       />
     </div>
   );

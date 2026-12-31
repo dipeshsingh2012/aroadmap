@@ -1,10 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  createHandoffToken,
+  getRootOrigin,
+  getSessionCookieDomain,
+  getSessionFromRequest,
+  sanitizeRedirectTarget,
+} from "@/lib/auth";
 
 export const config = {
   matcher: [
     /*
      * Match all request paths except for:
-     * - api routes
+     * - api routes (protected individually by session or MCP bearer auth)
      * - _next/static (static files)
      * - _next/image (image optimization files)
      * - favicon.ico, sitemap.xml, robots.txt
@@ -14,9 +21,53 @@ export const config = {
   ],
 };
 
-export function middleware(req: NextRequest) {
+export async function middleware(req: NextRequest) {
   const url = req.nextUrl;
-  const hostname = req.headers.get("host") || "";
+  const hostname = req.headers.get("x-forwarded-host") || req.headers.get("host") || "";
+
+  // Allow /login without authentication; if already signed in, auto-redirect (with handoff for *.localhost)
+  if (url.pathname === "/login") {
+    const existingSession = await getSessionFromRequest(req);
+    if (existingSession && !url.searchParams.get("error")) {
+      const target = sanitizeRedirectTarget(url.searchParams.get("next"), req);
+      const targetUrl = new URL(target);
+      const currentHost = hostname.toLowerCase();
+      const cookieDomain = getSessionCookieDomain(hostname);
+
+      if (targetUrl.host.toLowerCase() !== currentHost && !cookieDomain) {
+        const handoffToken = await createHandoffToken(
+          existingSession,
+          `${targetUrl.pathname}${targetUrl.search}`
+        );
+        const handoffUrl = new URL("/api/auth/handoff", targetUrl.origin);
+        handoffUrl.searchParams.set("token", handoffToken);
+        return new Response(null, {
+          status: 307,
+          headers: { Location: handoffUrl.toString() },
+        });
+      }
+
+      return new Response(null, {
+        status: 307,
+        headers: { Location: target },
+      });
+    }
+    return NextResponse.next();
+  }
+
+  // Enforce private Google SSO session on all pages
+  const session = await getSessionFromRequest(req);
+  if (!session) {
+    const rootOrigin = getRootOrigin(req);
+    const proto = req.headers.get("x-forwarded-proto") || url.protocol.replace(":", "") || "http";
+    const currentUrl = hostname ? `${proto}://${hostname}${url.pathname}${url.search}` : req.url;
+    const loginUrl = new URL("/login", rootOrigin);
+    loginUrl.searchParams.set("next", currentUrl);
+    return new Response(null, {
+      status: 307,
+      headers: { Location: loginUrl.toString() },
+    });
+  }
 
   // Extract host without port
   const host = hostname.replace(/:\d+$/, "").toLowerCase();
