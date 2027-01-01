@@ -29,16 +29,18 @@ export async function PATCH(
   const { tenant, id } = await params;
   try {
     const body = await req.json();
-    if (body?.stage === "ready_for_dev") {
-      const existing = await RoadmapRepository.getInitiative(tenant, id);
-      if (!existing) {
-        return NextResponse.json({ error: "Initiative not found" }, { status: 404 });
-      }
+    const existing = await RoadmapRepository.getInitiative(tenant, id);
+    if (!existing) {
+      return NextResponse.json({ error: "Initiative not found" }, { status: 404 });
+    }
 
-      const updated = await RoadmapRepository.updateInitiative(tenant, id, {
-        stage: "ready_for_dev",
-        ...(typeof body.quarter === "string" ? { quarter: body.quarter } : {}),
-      });
+    const isFleetStage = body?.stage === "ready_for_dev" || body?.stage === "development";
+    const stageChanged = isFleetStage && body.stage !== existing.stage;
+    const explicitDispatch = body?.dispatch_fleet === true;
+    const shouldDispatch = isFleetStage && (stageChanged || explicitDispatch);
+
+    if (shouldDispatch && body.stage === "ready_for_dev") {
+      const updated = await RoadmapRepository.updateInitiative(tenant, id, body);
       if (!updated) {
         return NextResponse.json({ error: "Initiative not found" }, { status: 404 });
       }
@@ -68,10 +70,14 @@ export async function PATCH(
           { status: 409 }
         );
       }
-      return NextResponse.json({ ...result, initiative_id: id, stage: "ready_for_dev" });
+      return NextResponse.json({ ...updated, ...result, initiative_id: id, stage: "ready_for_dev" });
     }
 
-    if (body?.stage === "development") {
+    if (shouldDispatch && body.stage === "development") {
+      const { stage: _stage, dispatch_fleet: _dispatch, request_id: _reqId, ...otherFields } = body;
+      if (Object.keys(otherFields).length > 0) {
+        await RoadmapRepository.updateInitiative(tenant, id, otherFields);
+      }
       const transition = await MCPServerHandler.handleRequest({
         jsonrpc: "2.0",
         id: randomUUID(),
@@ -93,7 +99,9 @@ export async function PATCH(
           { status: 409 }
         );
       }
+      const refreshed = await RoadmapRepository.getInitiative(tenant, id);
       return NextResponse.json({
+        ...(refreshed || {}),
         ...result,
         initiative_id: id,
         stage: result.stage || "development",

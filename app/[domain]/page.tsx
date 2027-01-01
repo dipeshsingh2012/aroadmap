@@ -105,6 +105,7 @@ export default function TenantDomainPage({
     setInitiatives((prev) =>
       prev.map((i) => (i.id === id ? { ...i, stage, quarter } : i))
     );
+    setSelectedInitiative((prev) => (prev && prev.id === id ? { ...prev, stage, quarter } : prev));
 
     showToast(
       stage === "development" || stage === "ready_for_dev"
@@ -116,7 +117,12 @@ export default function TenantDomainPage({
       const response = await fetch(`/api/tenants/${tenantId}/initiatives/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stage, quarter, request_id: crypto.randomUUID() }),
+        body: JSON.stringify({
+          stage,
+          quarter,
+          request_id: crypto.randomUUID(),
+          dispatch_fleet: stage === "development" || stage === "ready_for_dev",
+        }),
       });
       const result = await response.json();
       if (!response.ok) {
@@ -131,6 +137,7 @@ export default function TenantDomainPage({
       return true;
     } catch (err) {
       setInitiatives((prev) => prev.map((item) => (item.id === id ? targetItem : item)));
+      setSelectedInitiative((prev) => (prev && prev.id === id ? targetItem : prev));
       const message = err instanceof Error ? err.message : "Failed to persist stage change.";
       showToast(message);
       console.error("Failed to persist stage change:", err);
@@ -185,15 +192,18 @@ export default function TenantDomainPage({
         body: JSON.stringify(data),
       });
 
-      if (res.ok) {
-        const created = await res.json();
-        setInitiatives((prev) => [created, ...prev]);
-        setUpvotedIds((prev) => new Set([...prev, created.id]));
-        setSelectedInitiative(created);
+      const payload = await res.json().catch(() => null);
+      if (res.ok && payload) {
+        setInitiatives((prev) => [payload, ...prev]);
+        setUpvotedIds((prev) => new Set([...prev, payload.id]));
+        setSelectedInitiative(payload);
         showToast("🎉 Customer Opportunity captured in Backlog!");
+      } else {
+        showToast(payload?.error || "⚠️ Failed to create opportunity.");
       }
     } catch (err) {
       console.warn("Failed to create opportunity:", err);
+      showToast("⚠️ Failed to create opportunity.");
     }
   };
 

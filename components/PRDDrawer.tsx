@@ -89,6 +89,12 @@ export const PRDDrawer: React.FC<PRDDrawerProps> = ({
   const [confidence, setConfidence] = useState(80);
   const [effort, setEffort] = useState(3);
 
+  // Reset dispatch confirmation state when switching to a different initiative
+  useEffect(() => {
+    setApprovedSuccess(false);
+    setIsApproving(false);
+  }, [initiative?.id]);
+
   // Sync form when initiative changes
   useEffect(() => {
     if (initiative) {
